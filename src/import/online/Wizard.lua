@@ -70,7 +70,6 @@ local function stepGame(imp, x, y, w, m)
       OnlinePanel.invalidate(imp)
     end)
 
-  if OnlinePanel.isGen3(imp) then return cy - y end
   local arena = { { id = "vanilla", label = Strings("Vanilla") } }
   for _, row in ipairs(c.carts) do
     arena[#arena + 1] = { id = row.id, label = row.title, cart = true }
