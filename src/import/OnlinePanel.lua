@@ -4521,7 +4521,13 @@ function OnlinePanel.update(imp, dt)
       if spec then
         OnlinePanel.lastResult = nil
         local cartId = st.cartId
-        if OnlinePanel.crossGen(imp) or tonumber(start.engine) == 3 then cartId = nil end
+        if OnlinePanel.crossGen(imp) then cartId = nil end
+        -- a Gen 3 room boots its sealed cart like Gen 1/2 do; a vanilla
+        -- room never carries one
+        if tonumber(start.engine) == 3 and not (type(start.profile) == "table"
+            and start.profile.kind == "cart") and st.kind ~= "cart" then
+          cartId = nil
+        end
         imp:playArena(OnlinePanel.arenaVersion(imp, start), cartId, spec)
       else
         st.status, st.statusOk = tostring(err), false
