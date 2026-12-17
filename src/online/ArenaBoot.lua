@@ -101,7 +101,6 @@ function ArenaBoot.profile(fields)
   local kind = fields.kind or "vanilla"
   if not KINDS[kind] then return nil, "profile.kind must be vanilla or cart" end
   if engine == 3 then
-    if kind ~= "vanilla" then return nil, "a Gen 3 profile must be vanilla" end
     if not isG3Ruleset(fields.rulesetId) then
       return nil, "profile.rulesetId is not a Gen 3 ruleset"
     end

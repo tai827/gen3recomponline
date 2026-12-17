@@ -1,4 +1,5 @@
 local CacheFs = require("src.import.CacheFs")
+local CartManifest = require("src.carts.CartManifest")
 local CartStore = require("src.carts.CartStore")
 local Fingerprint = require("src.link.Fingerprint")
 local GameVersion = require("src.core.GameVersion")
@@ -258,7 +259,33 @@ local function isG3Ruleset(id)
   return false
 end
 
-local function compute3(version, kind)
+-- The mod list a Gen 3 cart arena fingerprints: every pin the cart ships
+-- enabled, at its pinned version, sorted by id.  A Gen 3 fingerprint's data
+-- half is read from the imported cartridge cache, which no mod rewrites, so a
+-- cart's content is held by this [mods] key and by the cart hash (whose
+-- canonical form covers each pin's sha256).  The launcher and the live game
+-- both derive it from the manifest, never from what a loader happened to load,
+-- so the two sides of a room cannot disagree about it.
+function ArenaData.cartMods3(cart)
+  local out = {}
+  if type(cart) ~= "table" then return out end
+  local seen = {}
+  for _, pin in ipairs(cart.mods or {}) do
+    if type(pin) == "table" and type(pin.id) == "string" and not seen[pin.id]
+        and CartManifest.modEnabled(pin) then
+      seen[pin.id] = true
+      out[#out + 1] = { id = pin.id, version = pin.version, affectsLink = true }
+    end
+  end
+  table.sort(out, function(a, b) return a.id < b.id end)
+  return out
+end
+
+local function cartRef(cart, cartId, cartHash)
+  return { id = cartId, version = cart.version, hash = cartHash }
+end
+
+local function compute3(version, kind, cart, cartId, cartHash)
   local prevVersion, prevPrefix = GameVersion.get(), CacheFs.prefix
   local ok, result = pcall(function()
     GameVersion.set(version)
@@ -275,9 +302,10 @@ local function compute3(version, kind)
       version = version,
       engineVersion = Version.engine,
       apiVersion = Handshake.apiVersion or Version.modApi,
-      fingerprint = Fingerprint.compute(data, {}, 3),
+      fingerprint = Fingerprint.compute(data, ArenaData.cartMods3(cart), 3),
       rulesetId = G3_DEFAULT_RULESET,
       kind = kind,
+      cart = cart and cartRef(cart, cartId, cartHash) or nil,
     }
   end)
   pcall(CacheFs.unmountVersion, version)
@@ -289,17 +317,36 @@ local function compute3(version, kind)
   return result
 end
 
-local function profile3(version, kind, rule, rulesetId)
-  if kind ~= "vanilla" then return nil, "that game has no online carts" end
+-- The installed cart a Gen 3 arena may run, or nil and why.  Same rules as
+-- the Gen 1 / Gen 2 branch of ArenaData.profile: only a "sealed" cart is a
+-- fixed identity ("sealed+" and "open" let the player toggle pins).
+local function sealedCart3(version, cartId)
+  local cart, hash = CartStore.get(cartId)
+  if not cart then return nil, tostring(hash or "this cart is not installed") end
+  if cart.base ~= version then return nil, "that cart is for another game" end
+  if cart.seal ~= "sealed" then return nil, "that cart is not sealed" end
+  return cart, hash
+end
+
+local function profile3(version, kind, cartId, rule, rulesetId)
+  if kind ~= "vanilla" and kind ~= "cart" then return nil, "unknown arena kind" end
   rulesetId = rulesetId or G3_DEFAULT_RULESET
   if not isG3Ruleset(rulesetId) then return nil, "unknown ruleset" end
-  local key = ArenaData.cacheKey(version, kind,
-    "gba" .. tostring(require("src.import.gba.versions_game").game(version).CACHE_VERSION))
+  local cart, cartHash
+  if kind == "cart" then
+    local why
+    cart, why = sealedCart3(version, cartId)
+    if not cart then return nil, why end
+    cartHash = why
+  end
+  local tag = "gba" .. tostring(require("src.import.gba.versions_game").game(version).CACHE_VERSION)
+  if cartHash then tag = tag .. "|" .. cartHash end
+  local key = ArenaData.cacheKey(version, kind, tag)
   local entry = cachedProfiles()[key]
   if not (type(entry) == "table" and entry.fingerprint) then
     if busy() then return nil, "close the game first" end
     local reason
-    entry, reason = compute3(version, kind)
+    entry, reason = compute3(version, kind, cart, cartId, cartHash)
     if not entry then return nil, reason end
     storeProfile(key, entry)
   end
@@ -407,16 +454,40 @@ function ArenaData.stripCosmeticMods(hello, game)
   return hello
 end
 
+-- The sealed cart a running Gen 3 game is enforcing, or nil.  The loader's
+-- cart report must say the seal holds (enforced, not refused, not broken),
+-- and every mod that touches gameplay must be one of the cart's enabled pins:
+-- anything else running means the game is not the cart the profile names.
+local function liveCart3(game, version)
+  local loader = game.mods
+  local report = type(loader) == "table" and loader.cartReport or nil
+  if type(report) ~= "table" or type(report.id) ~= "string" then return nil end
+  if report.seal ~= "sealed" or not report.enforced or report.refused
+      or report.broken then
+    return nil
+  end
+  local okC, cart, hash = pcall(sealedCart3, version, report.id)
+  if not (okC and cart) then return nil end
+  local pinned = {}
+  for _, entry in ipairs(ArenaData.cartMods3(cart)) do pinned[entry.id] = true end
+  for _, entry in ipairs(ArenaData.onlineBlockers3(game)) do
+    if not pinned[entry.id] then return nil end
+  end
+  return cart, hash, report.id
+end
+
 function ArenaData.liveProfile3(game, rulesetId)
   if type(game) ~= "table" then return nil, "no game" end
-  if #ArenaData.onlineBlockers3(game) > 0 then return nil, "mods" end
   local version = liveVersion(game)
   if not GameVersion.VERSIONS[version] or GameVersion.generation(version) ~= 3 then
     return nil, "unknown game"
   end
+  local cart, cartHash, cartId = liveCart3(game, version)
+  if not cart and #ArenaData.onlineBlockers3(game) > 0 then return nil, "mods" end
   rulesetId = rulesetId or G3_DEFAULT_RULESET
   if not isG3Ruleset(rulesetId) then return nil, "unknown ruleset" end
-  local ok, fingerprint = pcall(Fingerprint.compute, game.data, NO_MODS, 3)
+  local mods = cart and ArenaData.cartMods3(cart) or NO_MODS
+  local ok, fingerprint = pcall(Fingerprint.compute, game.data, mods, 3)
   if not ok then return nil, tostring(fingerprint) end
   return copyProfile({
     engine = 3,
@@ -425,7 +496,8 @@ function ArenaData.liveProfile3(game, rulesetId)
     apiVersion = Handshake.apiVersion or Version.modApi,
     fingerprint = fingerprint,
     rulesetId = rulesetId,
-    kind = "vanilla",
+    kind = cart and "cart" or "vanilla",
+    cart = cart and cartRef(cart, cartId, cartHash) or nil,
   }, nil)
 end
 
@@ -433,7 +505,7 @@ function ArenaData.profile(version, kind, cartId, rule, rulesetId)
   kind = kind or "vanilla"
   if not GameVersion.VERSIONS[version] then return nil, "unknown game" end
   if GameVersion.generation(version) == 3 then
-    return profile3(version, kind, rule, rulesetId)
+    return profile3(version, kind, cartId, rule, rulesetId)
   end
   if kind ~= "vanilla" and kind ~= "cart" then return nil, "unknown arena kind" end
 

@@ -88,8 +88,9 @@ local bad, badWhy = ArenaData.profile("firered", "vanilla", nil, nil, "gen1_fait
 T.eq(bad, nil, "a Gen 1 ruleset is not a Gen 3 one")
 T.eq(badWhy, "unknown ruleset", "and says so")
 local cart, cartWhy = ArenaData.profile("firered", "cart", "kanto_plus")
-T.eq(cart, nil, "no cart arenas for Gen 3")
-T.eq(cartWhy, "that game has no online carts", "and says so")
+T.eq(cart, nil, "a cart that is not installed has no arena")
+T.check(tostring(cartWhy):find("not installed", 1, true) ~= nil,
+  "and says so (sealed Gen 3 carts: tests/online_arena_gen3_cart_test.lua)")
 T.same(ArenaData.rulesetIds("firered"), Protocol2.G3_RULESETS, "Gen 3 rulesets come from Protocol2")
 T.eq(ArenaData.rulesetFor("battle_multi"), "g3_multi", "a multi battle uses g3_multi")
 T.eq(ArenaData.rulesetFor("trade"), "g3_link", "a trade uses g3_link")

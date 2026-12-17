@@ -330,6 +330,13 @@ end
 
 function Game3:_loadMods(opts)
   local modOpts = opts and opts.modOpts or nil
+  -- A cart arena runs the sealed cart and nothing else, as Gen 1 and Gen 2
+  -- do (src/core/Game.lua, src/core/Game2.lua).  A vanilla arena keeps its
+  -- old behaviour: liveProfile3 refuses it if a gameplay mod is on.
+  local arena = opts and opts.arena or nil
+  if not modOpts and arena and arena.profile and arena.profile.kind == "cart" then
+    modOpts = { mode = "cartOnly", cartId = opts.cartId }
+  end
   local ok, loader = pcall(function()
     local mods = lazyReq("src.mods.Loader").new()
     mods.game = self
